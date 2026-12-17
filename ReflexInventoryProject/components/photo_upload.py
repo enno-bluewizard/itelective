@@ -18,6 +18,9 @@ def photo_upload(upload_id: str, on_drop, preview_url, on_clear, url_value, on_u
             max_files=1,
             multiple=False,
             on_drop=on_drop,
+            on_drop_rejected=rx.toast.error(
+                "That file can't be used. Choose one JPG, PNG, WEBP or GIF image.", position="bottom-right"
+            ),
             border="1.5px dashed var(--indigo-7)",
             border_radius="12px",
             padding="18px",

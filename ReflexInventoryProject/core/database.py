@@ -7,6 +7,7 @@ import pymysql
 from pymysql.cursors import DictCursor
 
 from .. import config
+from .photo_seed import seed_photo_products
 from .security import hash_password
 
 
@@ -190,3 +191,13 @@ def initialize_database() -> None:
                     ("Laptop Stand", "Workspace", 35.00, 18),
                 ],
             )
+
+        db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS product_images (
+                name VARCHAR(64) NOT NULL PRIMARY KEY,
+                data MEDIUMBLOB NOT NULL
+            )
+            """
+        )
+        seed_photo_products(db)

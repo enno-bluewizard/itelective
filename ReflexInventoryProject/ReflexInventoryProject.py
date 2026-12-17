@@ -4,6 +4,7 @@ import reflex as rx
 
 from .config import REFRESH_INTERVAL_MS  # noqa: F401  (re-exported for convenience)
 from .core.database import initialize_database
+from .core.uploads import image_api
 from .pages.admin_add_product import admin_add_product_page
 from .pages.admin_dashboard import admin_dashboard_page
 from .pages.admin_orders import admin_orders_page
@@ -41,6 +42,7 @@ app = rx.App(
     stylesheets=["https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"],
     style={"font_family": "Inter, system-ui, sans-serif"},
     head_components=[rx.script(SOUND_SCRIPT)],
+    api_transformer=image_api,
 )
 
 # --- shared -----------------------------------------------------------------------
