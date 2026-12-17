@@ -1,6 +1,11 @@
-"""MySQL connection helper plus schema creation / migration / seeding."""
+"""Database helper (MySQL, or SQLite when there is no MySQL) plus schema creation / migration / seeding."""
 
+import os
 import re
+import sqlite3
+import ssl
+from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import pymysql
@@ -13,7 +18,9 @@ from .security import hash_password
 
 class DatabaseConnection:
     def __init__(self, database: str | None = config.MYSQL_DATABASE, autocommit: bool = False) -> None:
+        options: dict[str, Any] = {"ssl": ssl.create_default_context()} if config.MYSQL_SSL else {}
         self._connection = pymysql.connect(
+            **options,
             host=config.MYSQL_HOST,
             port=config.MYSQL_PORT,
             user=config.MYSQL_USER,
@@ -53,11 +60,70 @@ class DatabaseConnection:
         return int(self._connection.insert_id())
 
 
+SQLITE_PATH = Path(__file__).resolve().parents[2] / "local_store.db"
+
+sqlite3.register_adapter(datetime, lambda value: value.isoformat(" "))
+sqlite3.register_converter("DATETIME", lambda raw: datetime.fromisoformat(raw.decode()))
+
+
+def _to_sqlite(query: str) -> str:
+    """Translate the small amount of MySQL-only syntax this app uses."""
+    query = query.replace("%s", "?").replace(" FOR UPDATE", "")
+    query = query.replace("INT NOT NULL AUTO_INCREMENT PRIMARY KEY", "INTEGER PRIMARY KEY AUTOINCREMENT")
+    query = re.sub(r",\s*INDEX \w+ \([^)]*\)", "", query)
+    return query.replace(" ENGINE=InnoDB DEFAULT CHARSET=utf8mb4", "")
+
+
+class SqliteConnection(DatabaseConnection):
+    def __init__(self) -> None:
+        self._connection = sqlite3.connect(SQLITE_PATH, timeout=15, detect_types=sqlite3.PARSE_DECLTYPES)
+        self._connection.row_factory = lambda cursor, row: {
+            column[0]: value for column, value in zip(cursor.description, row)
+        }
+        self._last_id = 0
+
+    def execute(self, query: str, parameters: tuple[Any, ...] = ()) -> Any:
+        if "FOR UPDATE" in query and not self._connection.in_transaction:
+            self._connection.execute("BEGIN IMMEDIATE")
+        cursor = self._connection.execute(_to_sqlite(query), parameters)
+        self._last_id = cursor.lastrowid or self._last_id
+        return cursor
+
+    def executemany(self, query: str, parameters: list[tuple[Any, ...]]) -> None:
+        self._connection.executemany(_to_sqlite(query), parameters)
+
+    def lastrowid(self) -> int:
+        return int(self._last_id)
+
+
+def _choose_sqlite() -> bool:
+    """DB_ENGINE=mysql or sqlite forces one. Otherwise: MySQL if it answers, SQLite on a laptop without it."""
+    engine = os.getenv("DB_ENGINE", "auto").lower()
+    if engine in ("mysql", "sqlite"):
+        return engine == "sqlite"
+    if os.getenv("RENDER") or config.MYSQL_HOST not in ("127.0.0.1", "localhost"):
+        return False  # an online app must never silently switch to an empty local database
+    try:
+        with DatabaseConnection(database=None):
+            return False
+    except pymysql.err.OperationalError as error:
+        if error.args and error.args[0] != 2003:
+            return False  # MySQL is running but refused us: show that error instead
+        print(f"MySQL is not running, so the app is using a local database file: {SQLITE_PATH.name}")
+        return True
+
+
+USE_SQLITE = _choose_sqlite()
+
+
 def get_connection() -> DatabaseConnection:
-    return DatabaseConnection()
+    return SqliteConnection() if USE_SQLITE else DatabaseConnection()
 
 
 def _column_exists(connection: DatabaseConnection, table: str, column: str) -> bool:
+    if USE_SQLITE:
+        columns = connection.execute(f"PRAGMA table_info(`{table}`)").fetchall()
+        return any(row["name"] == column for row in columns)
     row = connection.execute(
         """
         SELECT COUNT(*) AS n FROM information_schema.columns
@@ -78,12 +144,30 @@ def initialize_database() -> None:
     if not re.fullmatch(r"[A-Za-z0-9_]+", config.MYSQL_DATABASE):
         raise ValueError("MYSQL_DATABASE may contain only letters, numbers, and underscores.")
 
-    with DatabaseConnection(database=None, autocommit=True) as server:
+    if not USE_SQLITE:
+        _create_mysql_database()
+    _create_tables()
+
+
+def _create_mysql_database() -> None:
+    try:
+        server_connection = DatabaseConnection(database=None, autocommit=True)
+    except pymysql.err.OperationalError as error:
+        raise RuntimeError(
+            f"Could not connect to MySQL at {config.MYSQL_HOST}:{config.MYSQL_PORT} as '{config.MYSQL_USER}'.\n"
+            "- On a laptop: open XAMPP and click Start next to MySQL.\n"
+            "- Different database or password: set the MYSQL_* values in a .env file next to rxconfig.py.\n"
+            f"Details: {error}"
+        ) from None
+
+    with server_connection as server:
         server.execute(
             f"CREATE DATABASE IF NOT EXISTS `{config.MYSQL_DATABASE}` "
             "CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
         )
 
+
+def _create_tables() -> None:
     with get_connection() as db:
         db.execute(
             """

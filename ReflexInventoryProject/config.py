@@ -1,6 +1,30 @@
 """Central settings. Everything tweakable lives here."""
 
 import os
+from pathlib import Path
+
+
+def _load_env_file() -> None:
+    """Read settings from a `.env` file next to rxconfig.py, if there is one.
+
+    Real environment variables (for example the ones set on Render) take priority.
+    """
+    path = Path(__file__).resolve().parents[1] / ".env"
+    if not path.is_file():
+        return
+    raw = path.read_bytes()
+    encoding = "utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+    for line in raw.decode(encoding).splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = (part.strip() for part in line.split("=", 1))
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        os.environ.setdefault(key, value)
+
+
+_load_env_file()
 
 # --- MySQL / MariaDB ---------------------------------------------------------
 MYSQL_HOST = os.getenv("MYSQL_HOST", "127.0.0.1")
@@ -8,6 +32,10 @@ MYSQL_PORT = int(os.getenv("MYSQL_PORT", "3306"))
 MYSQL_USER = os.getenv("MYSQL_USER", "root")
 MYSQL_PASSWORD = os.getenv("MYSQL_PASSWORD", "")
 MYSQL_DATABASE = os.getenv("MYSQL_DATABASE", "reflex_inventory")
+# Online databases such as TiDB Cloud require an encrypted connection.
+MYSQL_SSL = os.getenv(
+    "MYSQL_SSL", "true" if MYSQL_HOST.endswith(".tidbcloud.com") else "false"
+).lower() in ("1", "true", "yes")
 
 # --- Storefront --------------------------------------------------------------
 CURRENCY = "₱"
