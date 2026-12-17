@@ -1,0 +1,2 @@
+reflex>=0.12
+pymysql>=1.1
